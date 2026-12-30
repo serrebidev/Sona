@@ -19,9 +19,9 @@
       "version": "1.0.0"
     },
     "sona-telegram": {
-      "hash": "sha256-oNJzj9qNdfWZ4T+ruUeVQoMv0lVdO2rvzaRTAXbq7AE=",
+      "hash": "sha256-im2X0Rt2raljy/VLOBg1WrY1iuz8oxQSNiSMLlj7pek=",
       "repo": "sona-linux/sona-telegram",
-      "rev": "f71bd6d3640ebccc06558da48bb0fde1b44520fa",
+      "rev": "892623a8246f645205bbf7d37823833765627361",
       "version": "2.5.0"
     },
     "vmctl": {
@@ -32,8 +32,8 @@
     }
   },
   "from": {
-    "lastModified": 1798654379,
-    "rev": "ecb718377da1c2547bc7e340acf33c98331c49ed"
+    "lastModified": 1798669455,
+    "rev": "4ca40e8eff9a0445eff58e832348aa42dfb017cc"
   },
   "inputs": {
     "audiovault-desktop": {
@@ -100,11 +100,11 @@
       "rev": "73990d764dee04a094a47c92f1d4256d2b85a4f9"
     },
     "sona-media-center": {
-      "lastModified": 1798340769,
-      "narHash": "sha256-NI7XFGuLLOTzwMuJe7nWD+DFc4+YyUGgw4nW3+3iZyU=",
+      "lastModified": 1798641999,
+      "narHash": "sha256-CLFnycUVXnJAtFj4QhARsL54PtVl9QljLEHMS1I8GHg=",
       "owner": "sona-linux",
       "repo": "sona-media-center",
-      "rev": "1b74946be0c3e95ac1077a29eccc6ac2d435b501"
+      "rev": "aa4182d6f867e3abb9eeb19d11b1aee5e01d7d02"
     },
     "sona-mud": {
       "lastModified": 1798316479,
@@ -114,11 +114,11 @@
       "rev": "0af2cb1f483a78243f91bd952a0eaccdddba7fe0"
     },
     "sona-studio": {
-      "lastModified": 1797726108,
-      "narHash": "sha256-7dguJpV7k7WncxJU/F1kZW6BvAIu4RVki9TVBYVZtO0=",
+      "lastModified": 1798639268,
+      "narHash": "sha256-jEfaOgna87JE19zFdC13jf/GAR+6QBPLDIsGBz348mc=",
       "owner": "sona-linux",
       "repo": "sona-studio",
-      "rev": "13a72f2744dc1f8cab85a8410be74efe27dd8c35"
+      "rev": "8dc08432b5c51f84bd34b9a3f3c1f309dd07ae0f"
     },
     "sona-virtual-machines": {
       "lastModified": 1798458728,
@@ -179,10 +179,10 @@
   },
   "programs": {
     "antigravity-cli": {
-      "rev": "1.6.6-4992065071874048",
+      "rev": "1.6.6-5246849309868032",
       "set": {
-        "build": "4992065071874048",
-        "hash": "sha256-eXabP7RrU99CZjQW3+TK9yNua2t/Nr0pwQQQ5/TH5mQ=",
+        "build": "5246849309868032",
+        "hash": "sha256-igjDHFOSE96icFD3L8LLBAwiyYx60Woh08OStv12oWM=",
         "version": "1.6.6"
       }
     },
@@ -296,10 +296,10 @@
       }
     },
     "claude-desktop": {
-      "rev": "20.3155.2",
+      "rev": "20.10192.1",
       "set": {
-        "hash": "sha256-6ZmRvvOIW1AjfAq9ZSWdLFAfHU+GY478cIMg8OnbzdA=",
-        "version": "20.3155.2"
+        "hash": "sha256-DJz/qqGj0PjlK5UDUe65M48RCmfr8qLf7bAXrtBaK2E=",
+        "version": "20.10192.1"
       }
     },
     "codex": {
