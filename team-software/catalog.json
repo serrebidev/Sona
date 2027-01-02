@@ -130,10 +130,10 @@
     "name": "BlindRadio",
     "about": "an internet radio player for screen readers, with station directories, live radio receivers around the world, recording and rewind",
     "by": "serrebi",
-    "version": "0.3.51",
+    "version": "0.3.52",
     "repo": "serrebidev/blindradio",
-    "rev": "bd7ea5fdfe53a84886c7fa6fffbff7ff8f90c624",
-    "hash": "sha256-JVP2iYqH3RIA8Pgo1q5q2sjb+1uH6w2TniDgC1J+8Zo=",
+    "rev": "535bda470598b728098eb36c34f6acfdf97ea5ca",
+    "hash": "sha256-ip0lW8wgflzw6HkD8jk1p3Ax1xiN3G6MohjxwcnWrGc=",
     "commands": [
       "blindradio"
     ]

@@ -10,6 +10,8 @@ says.
 January 2, 2027
 ---------------
 
+- BlindRadio 0.3.52 fixes a problem that could stop it opening after you
+  restarted the computer. You can keep your stations and settings.
 - BlindRadio 0.3.51 adds German football commentary. In Browse, open
   Networks, German and choose Sportschau live for either Bundesliga division.
   Choose Konferenz to follow several matches or Spiel 1 to Spiel 9 for one.
