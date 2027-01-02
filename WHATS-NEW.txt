@@ -10,6 +10,10 @@ says.
 January 2, 2027
 ---------------
 
+- BlindRadio 0.3.51 adds German football commentary. In Browse, open
+  Networks, German and choose Sportschau live for either Bundesliga division.
+  Choose Konferenz to follow several matches or Spiel 1 to Spiel 9 for one.
+  You can turn either division off in Settings, Sources.
 - Sona Text Editor takes the place of Pluma on the Sona desktop. Plain text
   files, notes, and scripts open in it when you press Enter. It announces
   saves, line and column numbers (Control+Shift+L), search matches
