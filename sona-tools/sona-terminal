@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""sona-terminal: Sona Terminal, an accessible GTK 3 + VTE terminal for Sona.
+
+    sona-terminal [--working-directory=DIR] [--title=TITLE] [-- CMD [ARGS...]]
+
+Supports tabs, copy/paste, font scaling, and standard terminal flags
+(--working-directory, --title/-t, --disable-factory, -e, -x, --).
+Every action has a menu item with a unique mnemonic and announces tab and
+view changes for screen readers.
+"""
+
+import json
+import os
+import shlex
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Vte", "2.91")
+from gi.repository import Gdk, Gio, GLib, Gtk, Vte  # noqa: E402
+
+SETTINGS_PATH = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "sona", "terminal.json",
+)
+MIN_SCALE = 0.6
+MAX_SCALE = 3.0
+
+HELP_TEXT = """Sona Terminal keyboard help
+
+Tabs and windows
+  Control+Shift+T: New tab.
+  Control+Shift+N: New terminal window.
+  Control+Shift+W: Close current tab.
+  Control+Shift+Q: Quit.
+  Control+Page Down: Next tab.
+  Control+Page Up: Previous tab.
+
+Editing and view
+  Control+Shift+C: Copy selected text.
+  Control+Shift+V: Paste from clipboard.
+  Control+Shift+A: Select all text.
+  Control+Plus or Control+Equal: Bigger text.
+  Control+Minus: Smaller text.
+  Control+0: Reset text size.
+
+Plain Control+C, Control+D, Control+Z, and function keys pass straight
+through to the shell or program running inside the terminal.
+Every action is also in the File, Edit, View, and Help menus (Alt+F, Alt+E,
+Alt+V, Alt+H).
+"""
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data):
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+        tmp = SETTINGS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, SETTINGS_PATH)
+    except OSError:
+        pass
+
+
+def parse_args(argv):
+    """Parse mate-terminal-compatible flags into (workdir, title, command_argv)."""
+    workdir = None
+    title = None
+    command = None
+    i = 0
+    n = len(argv)
+    while i < n:
+        arg = argv[i]
+        if arg == "--":
+            command = argv[i + 1:] or None
+            break
+        if arg in ("-x", "--execute"):
+            command = argv[i + 1:] or None
+            break
+        if arg in ("-e", "--command") and i + 1 < n:
+            try:
+                command = shlex.split(argv[i + 1])
+            except ValueError:
+                command = ["sh", "-c", argv[i + 1]]
+            i += 2
+            continue
+        if arg.startswith("--working-directory="):
+            workdir = arg.split("=", 1)[1]
+            i += 1
+            continue
+        if arg == "--working-directory" and i + 1 < n:
+            workdir = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--title="):
+            title = arg.split("=", 1)[1]
+            i += 1
+            continue
+        if arg in ("--title", "-t") and i + 1 < n:
+            title = argv[i + 1]
+            i += 2
+            continue
+        if arg == "--disable-factory":
+            i += 1
+            continue
+        i += 1
+    if workdir:
+        workdir = os.path.abspath(os.path.expanduser(workdir))
+        if not os.path.isdir(workdir):
+            workdir = None
+    return workdir, title, command
+
+
+def default_shell_argv():
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    if not os.path.exists(shell):
+        shell = "/bin/sh"
+    return [shell]
+
+
+class TerminalWindow(Gtk.ApplicationWindow):
+    """One Sona Terminal window with one or more VTE tabs."""
+
+    def __init__(self, app, workdir=None, fixed_title=None, command=None):
+        super().__init__(application=app, default_width=820, default_height=520)
+        self.fixed_title = fixed_title
+        self.default_workdir = workdir or os.getcwd()
+        settings = load_settings()
+        try:
+            self.font_scale = max(MIN_SCALE, min(MAX_SCALE, float(settings.get("font_scale", 1.0))))
+        except (TypeError, ValueError):
+            self.font_scale = 1.0
+
+        self.accels = Gtk.AccelGroup()
+        self.add_accel_group(self.accels)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        self.menubar = Gtk.MenuBar()
+        self._build_menus()
+        root.pack_start(self.menubar, False, False, 0)
+
+        self.notebook = Gtk.Notebook()
+        self.notebook.set_scrollable(True)
+        self.notebook.set_show_tabs(False)
+        self.notebook.connect("switch-page", self._on_switch_page)
+        root.pack_start(self.notebook, True, True, 0)
+
+        self.connect("key-press-event", self._on_key_press)
+
+        self.add_tab(workdir=self.default_workdir, command=command)
+        self.show_all()
+        self._focus_current()
+
+    # ----- menus -----
+
+    def _add_item(self, menu, label, callback, key=None, mods=0):
+        item = Gtk.MenuItem(label=label, use_underline=True)
+        item.connect("activate", lambda *_: callback())
+        if key is not None:
+            item.add_accelerator("activate", self.accels, key, mods, Gtk.AccelFlags.VISIBLE)
+        menu.append(item)
+        return item
+
+    def _build_menus(self):
+        ctrl = Gdk.ModifierType.CONTROL_MASK
+        shift = Gdk.ModifierType.SHIFT_MASK
+
+        file_menu = Gtk.Menu()
+        self._add_item(file_menu, "New _Tab", lambda: self.add_tab(), Gdk.KEY_T, ctrl | shift)
+        self._add_item(file_menu, "New _Window", self.new_window, Gdk.KEY_N, ctrl | shift)
+        file_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(file_menu, "_Close Tab", self.close_current_tab, Gdk.KEY_W, ctrl | shift)
+        self._add_item(file_menu, "_Quit", lambda: self.get_application().quit(), Gdk.KEY_Q, ctrl | shift)
+
+        edit_menu = Gtk.Menu()
+        self._add_item(edit_menu, "_Copy", self.copy_text, Gdk.KEY_C, ctrl | shift)
+        self._add_item(edit_menu, "_Paste", self.paste_text, Gdk.KEY_V, ctrl | shift)
+        self._add_item(edit_menu, "Select _All", self.select_all, Gdk.KEY_A, ctrl | shift)
+        edit_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(edit_menu, "Clear _Scrollback", self.clear_scrollback)
+        self._add_item(edit_menu, "_Reset Terminal", self.reset_terminal)
+
+        view_menu = Gtk.Menu()
+        self._add_item(view_menu, "_Bigger Text", lambda: self.change_scale(0.15), Gdk.KEY_plus, ctrl)
+        self._add_item(view_menu, "_Smaller Text", lambda: self.change_scale(-0.15), Gdk.KEY_minus, ctrl)
+        self._add_item(view_menu, "_Reset Text Size", lambda: self.set_scale(1.0), Gdk.KEY_0, ctrl)
+        view_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(view_menu, "_Next Tab", lambda: self.step_tab(1), Gdk.KEY_Page_Down, ctrl)
+        self._add_item(view_menu, "_Previous Tab", lambda: self.step_tab(-1), Gdk.KEY_Page_Up, ctrl)
+
+        help_menu = Gtk.Menu()
+        self._add_item(help_menu, "_Keyboard Help", self.show_help)
+
+        for title, sub in (("_File", file_menu), ("_Edit", edit_menu), ("_View", view_menu), ("_Help", help_menu)):
+            top = Gtk.MenuItem(label=title, use_underline=True)
+            top.set_submenu(sub)
+            self.menubar.append(top)
+
+    def _on_key_press(self, _widget, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        if ctrl and event.keyval == Gdk.KEY_equal:
+            self.change_scale(0.15)
+            return True
+        return False
+
+    # ----- speech -----
+
+    def announce(self, text):
+        acc = self.get_accessible()
+        if acc is not None:
+            acc.emit("announcement", text)
+
+    # ----- tabs and VTE terminals -----
+
+    def current_terminal(self):
+        idx = self.notebook.get_current_page()
+        if idx < 0:
+            return None
+        scroll = self.notebook.get_nth_page(idx)
+        return scroll.get_child() if scroll else None
+
+    def _focus_current(self):
+        term = self.current_terminal()
+        if term is not None:
+            term.grab_focus()
+
+    def _update_title(self, term=None):
+        term = term or self.current_terminal()
+        if self.fixed_title:
+            self.set_title(self.fixed_title)
+            return
+        vte_title = term.get_window_title() if term is not None else None
+        self.set_title(f"{vte_title} - Sona Terminal" if vte_title else "Sona Terminal")
+
+    def _update_tab_bar(self):
+        self.notebook.set_show_tabs(self.notebook.get_n_pages() > 1)
+
+    def add_tab(self, workdir=None, command=None):
+        term = Vte.Terminal()
+        term.set_scrollback_lines(10000)
+        term.set_scroll_on_output(False)
+        term.set_scroll_on_keystroke(True)
+        term.set_audible_bell(True)
+        term.set_font_scale(self.font_scale)
+        term.get_accessible().set_name("Terminal")
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(term)
+
+        label = Gtk.Label(label=self.fixed_title or "Terminal")
+        page_num = self.notebook.append_page(scroll, label)
+        self._update_tab_bar()
+        scroll.show_all()
+        self.notebook.set_current_page(page_num)
+
+        term.connect("window-title-changed", self._on_term_title, scroll)
+        term.connect("child-exited", self._on_child_exited, scroll)
+
+        cwd = workdir or self.default_workdir
+        if not cwd or not os.path.isdir(cwd):
+            cwd = os.path.expanduser("~")
+        argv = command if command else default_shell_argv()
+        envp = [f"{k}={v}" for k, v in os.environ.items()]
+
+        def on_spawn(_terminal, pid, error, _user_data=None):
+            if error is not None or pid <= 0:
+                msg = error.message if error is not None else "could not start shell"
+                self.announce(f"Couldn't start command: {msg}")
+                self._remove_scroll(scroll)
+
+        term.spawn_async(
+            Vte.PtyFlags.DEFAULT,
+            cwd,
+            argv,
+            envp,
+            GLib.SpawnFlags.SEARCH_PATH,
+            None,
+            None,
+            -1,
+            None,
+            on_spawn,
+            None,
+        )
+        self._update_title(term)
+        term.grab_focus()
+        return term
+
+    def _on_term_title(self, term, scroll):
+        title = term.get_window_title() or "Terminal"
+        lbl = self.notebook.get_tab_label(scroll)
+        if lbl is not None:
+            lbl.set_text(title)
+        if term is self.current_terminal():
+            self._update_title(term)
+
+    def _remove_scroll(self, scroll):
+        idx = self.notebook.page_num(scroll)
+        if idx >= 0:
+            self.notebook.remove_page(idx)
+        self._update_tab_bar()
+        if self.notebook.get_n_pages() == 0:
+            self.destroy()
+        else:
+            self._update_title()
+            self._focus_current()
+
+    def _on_child_exited(self, _term, _status, scroll):
+        self._remove_scroll(scroll)
+
+    def _on_switch_page(self, _nb, page, page_num):
+        term = page.get_child() if page else None
+        self._update_title(term)
+        GLib.idle_add(lambda: (term and term.grab_focus()) and False)
+        if self.notebook.get_n_pages() > 1:
+            self.announce(f"Tab {page_num + 1} of {self.notebook.get_n_pages()}.")
+
+    def close_current_tab(self):
+        idx = self.notebook.get_current_page()
+        if idx < 0:
+            self.destroy()
+            return
+        scroll = self.notebook.get_nth_page(idx)
+        self._remove_scroll(scroll)
+        if self.notebook.get_n_pages() > 0:
+            self.announce(f"Tab closed. Tab {self.notebook.get_current_page() + 1} of {self.notebook.get_n_pages()}.")
+
+    def step_tab(self, delta):
+        n = self.notebook.get_n_pages()
+        if n < 2:
+            self.announce("Only one tab is open.")
+            return
+        idx = (self.notebook.get_current_page() + delta) % n
+        self.notebook.set_current_page(idx)
+
+    def new_window(self):
+        win = TerminalWindow(self.get_application(), workdir=self.default_workdir)
+        win.present()
+
+    # ----- editing and view -----
+
+    def copy_text(self):
+        term = self.current_terminal()
+        if term is not None:
+            term.copy_clipboard_format(Vte.Format.TEXT)
+            self.announce("Copied.")
+
+    def paste_text(self):
+        term = self.current_terminal()
+        if term is not None:
+            term.paste_clipboard()
+
+    def select_all(self):
+        term = self.current_terminal()
+        if term is not None:
+            term.select_all()
+            self.announce("Selected all terminal text.")
+
+    def clear_scrollback(self):
+        term = self.current_terminal()
+        if term is not None:
+            term.reset(False, True)
+            self.announce("Cleared scrollback.")
+
+    def reset_terminal(self):
+        term = self.current_terminal()
+        if term is not None:
+            term.reset(True, True)
+            self.announce("Terminal reset.")
+
+    def set_scale(self, scale):
+        self.font_scale = max(MIN_SCALE, min(MAX_SCALE, round(scale, 2)))
+        for i in range(self.notebook.get_n_pages()):
+            scroll = self.notebook.get_nth_page(i)
+            if scroll and scroll.get_child():
+                scroll.get_child().set_font_scale(self.font_scale)
+        settings = load_settings()
+        settings["font_scale"] = self.font_scale
+        save_settings(settings)
+        self.announce(f"Text size {int(round(self.font_scale * 100))} percent.")
+
+    def change_scale(self, delta):
+        self.set_scale(self.font_scale + delta)
+
+    def show_help(self):
+        dialog = Gtk.Dialog(title="Keyboard Help", transient_for=self, modal=True,
+                            default_width=560, default_height=380)
+        dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
+        view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, accepts_tab=False)
+        view.get_accessible().set_name("Keyboard Help")
+        view.get_buffer().set_text(HELP_TEXT)
+        view.get_buffer().place_cursor(view.get_buffer().get_start_iter())
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.add(view)
+        dialog.get_content_area().add(scroll)
+        dialog.show_all()
+        view.grab_focus()
+        dialog.run()
+        dialog.destroy()
+        self._focus_current()
+
+
+def main():
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print(__doc__.strip())
+        return 0
+    if sys.argv[1:2] == ["--version"]:
+        print("sona-terminal 1.0")
+        return 0
+
+    workdir, title, command = parse_args(sys.argv[1:])
+
+    GLib.set_prgname("sona-terminal")
+    Gdk.set_program_class("sona-terminal")
+    GLib.set_application_name("Sona Terminal")
+
+    app = Gtk.Application(
+        application_id="org.sona.Terminal",
+        flags=Gio.ApplicationFlags.NON_UNIQUE,
+    )
+
+    def on_activate(application):
+        TerminalWindow(application, workdir=workdir, fixed_title=title, command=command).present()
+
+    app.connect("activate", on_activate)
+    return app.run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

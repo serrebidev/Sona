@@ -52,9 +52,9 @@ with open(os.path.join(APPS, "space-game.desktop"), "w") as f:
             f"Exec={game}\nCategories=Game;\nActions=practice;\n\n"
             f"[Desktop Action practice]\nName=Practice Flight\nExec={game}\n")
 # A terminal that writes down where it was opened.
-with open(os.path.join(BIN, "mate-terminal"), "w") as f:
+with open(os.path.join(BIN, "sona-terminal"), "w") as f:
     f.write(f"#!{sys.executable}\nimport sys\nopen({STARTED!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n")
-os.chmod(os.path.join(BIN, "mate-terminal"), 0o755)
+os.chmod(os.path.join(BIN, "sona-terminal"), 0o755)
 os.makedirs(os.path.join(HOME, "Music"), exist_ok=True)
 
 PATH = BIN + ":" + os.path.dirname(sys.executable)

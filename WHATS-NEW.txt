@@ -16,6 +16,26 @@ January 2, 2027
   Networks, German and choose Sportschau live for either Bundesliga division.
   Choose Konferenz to follow several matches or Spiel 1 to Spiel 9 for one.
   You can turn either division off in Settings, Sources.
+- Sona Terminal takes the place of MATE Terminal on the Sona desktop.
+  Control+Alt+T, Terminal here in Sona Files and the Desktop, and Run in a
+  terminal now open Sona Terminal (built on the same accessible VTE engine
+  so Linda reads it the same way). Supports tabs (Control+Shift+T,
+  Control+Shift+W, Control+Page Down/Up), copy and paste (Control+Shift+C
+  and Control+Shift+V), and text size controls.
+- Sona Document Reader takes the place of Atril for reading PDF files on the
+  Sona desktop. Press Enter on a PDF to read it as plain text, page by page
+  or all at once (View menu). Control+Page Down and Control+Page Up (or
+  Alt+Right and Alt+Left) turn pages, Control+G goes to a page, Control+F
+  searches across every page, Control+S saves the document as plain text,
+  Control+Shift+O runs OCR on a scanned page, and it remembers the page you
+  were on. If you chose another PDF reader yourself, yours stays.
+- Sona Picture Viewer takes the place of Eye of MATE on the Sona desktop.
+  Press Enter on a picture to open it and hear its name, dimensions, and
+  position in the folder. Right and Left arrows step through pictures in the
+  same folder, Control+T looks for words in the picture (OCR) and opens them
+  in a readable window, Alt+Enter shows full details, and Control+R,
+  Control+L, and zoom keys rotate and resize. If you chose another picture
+  viewer yourself, yours stays.
 - Sona Text Editor takes the place of Pluma on the Sona desktop. Plain text
   files, notes, and scripts open in it when you press Enter. It announces
   saves, line and column numbers (Control+Shift+L), search matches

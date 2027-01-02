@@ -122,7 +122,7 @@ for name, does in (("tesseract", "print('Exit to the left\\n\\nMind the step')")
         f.write(f"#!{sys.executable}\nimport sys\nopen({STARTED!r}, 'a').write({name!r} + ' ' + ' '.join("
                 f"sys.argv[1:]) + '\\n') if {name!r} != 'lpstat' else None\n{does}\n")
     os.chmod(os.path.join(BIN, name), 0o755)
-for name in ("player", "second", "writer", "web", "mate-terminal", "sona", "sona-session", "sona-menu", "spd-say"):
+for name in ("player", "second", "writer", "web", "sona-terminal", "sona", "sona-session", "sona-menu", "spd-say"):
     with open(os.path.join(BIN, name), "w") as f:
         f.write(f"#!{sys.executable}\nimport sys\nopen({STARTED!r}, 'a').write("
                 f"{name!r} + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n")
@@ -439,7 +439,7 @@ try:
     check(began(f"lp -d Kitchen -- {DESK}/page.pdf"), "and then prints on the usual printer", read(STARTED))
     line("run me")
     key("Menu", "l")
-    check(began(f"mate-terminal -- {DESK}/run me.sh"), "a script runs in a terminal", read(STARTED))
+    check(began(f"sona-terminal -- {DESK}/run me.sh"), "a script runs in a terminal", read(STARTED))
     check(not [n for n in here() if n.startswith(".")], "nothing half made is left behind", here())
     for name in ("song.mp3", "film.mp4", "film.mp3", "silent film.mp4", "page.pdf", "page.txt", "scan.pdf", "run me.sh",
                  "sign.png"):
@@ -526,7 +526,7 @@ try:
     # ----- shortcuts -----
     with open(os.path.join(WORK, "share", "applications", "space-game.desktop"), "w") as f:
         f.write("[Desktop Entry]\nType=Application\nName=Space Game\nName[de]=Weltraumspiel\nComment=A game\n"
-                "Exec=mate-terminal --game\nNoDisplay=false\nOnlyShowIn=Sona;\n")
+                "Exec=sona-terminal --game\nNoDisplay=false\nOnlyShowIn=Sona;\n")
 
     def shown():
         return [json.loads(ln[5:]) for ln in read(REPORT).splitlines() if ln.startswith("rows ")][-1]
@@ -558,7 +558,7 @@ try:
     check("My game, program" in shown() and "space-game.desktop" in here(),
           "F2 on a shortcut changes the name that is shown", (shown(), here()))
     key("Return")
-    check(wait(lambda: "mate-terminal --game" in read(STARTED)), "and it still starts the program", read(STARTED))
+    check(wait(lambda: "sona-terminal --game" in read(STARTED)), "and it still starts the program", read(STARTED))
     if os.path.exists(STARTED):
         os.unlink(STARTED)
 
@@ -690,7 +690,7 @@ try:
     key("Menu", "g")
     wait(lambda: read(STARTED).count("\n") >= 2)
     check(read(STARTED).splitlines() == [
-        f"mate-terminal --working-directory={DESK}/Letters", "sona "],
+        f"sona-terminal --working-directory={DESK}/Letters", "sona "],
         "Terminal and Sona Manager start as they should, without engrampa", read(STARTED))
 
     line("Zebra")

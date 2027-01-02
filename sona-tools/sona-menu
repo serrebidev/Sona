@@ -1906,7 +1906,7 @@ def run_gui(argv):
                     add(ctx, "_Open", self.act_place, command)
                     if place_folder(command):
                         add(ctx, "_Terminal here", self.act_place,
-                            ["mate-terminal", "--working-directory=" + place_folder(command)])
+                            ["sona-terminal", "--working-directory=" + place_folder(command)])
                         add(ctx, "_Free space", self.act_space, place_folder(command))
                     ctx.append(Gtk.SeparatorMenuItem())
                 add(ctx, "_New program entry...", self.act_new, key=Gdk.KEY_n,

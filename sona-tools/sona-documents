@@ -1,0 +1,784 @@
+#!/usr/bin/env python3
+"""sona-documents: Sona Document Reader, an accessible plain-text PDF reader.
+
+    sona-documents [FILE.pdf]
+
+Reads PDF documents as plain, keyboard-navigable text using poppler-utils
+(pdftotext and pdfinfo). Supports page-by-page or whole-document reading,
+cross-page search, Go to Page, saving as plain text, remembering the last
+page per file, and OCR for scanned pages (pdftoppm + tesseract).
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from urllib.parse import unquote, urlsplit
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+SETTINGS_PATH = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "sona", "documents.json",
+)
+DEFAULT_FONT_PT = 13
+MIN_FONT_PT = 8
+MAX_FONT_PT = 40
+
+HELP_TEXT = """Sona Document Reader keyboard help
+
+Pages and navigation
+  Control+Page Down or Alt+Right: Next page.
+  Control+Page Up or Alt+Left: Previous page.
+  Control+Home: First page (in page-by-page mode) or start of document.
+  Control+End: Last page (in page-by-page mode) or end of document.
+  Control+G: Go to a page number.
+
+Searching and reading
+  Control+F: Find text across the whole document.
+  F3: Find next match.
+  Shift+F3: Find previous match.
+  Control+Shift+L: Announce document name, page number, and line.
+  Alt+Enter: Document details (title, author, pages, file size).
+  Control+Shift+O: Read a scanned page with OCR (requires tesseract).
+
+View and file
+  Control+W: Toggle whole-document mode vs page-by-page mode (View menu).
+  Control+Plus and Control+Minus: Bigger or smaller text.
+  Control+0: Reset text size.
+  Control+O: Open another PDF.
+  Control+S: Save the whole document as a plain text file.
+  Control+Q: Quit.
+  F1: This keyboard help.
+
+Every action is also in the File, Navigate, Edit, View, and Help menus
+(Alt+F, Alt+N, Alt+E, Alt+V, Alt+H).
+"""
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data):
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+        tmp = SETTINGS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, SETTINGS_PATH)
+    except OSError:
+        pass
+
+
+def uri_to_path(arg):
+    if arg.startswith("file://"):
+        return unquote(urlsplit(arg).path)
+    return os.path.abspath(os.path.expanduser(arg))
+
+
+def size_words(n):
+    if n < 1024:
+        return f"{n} bytes"
+    for unit in ("KB", "MB", "GB"):
+        n /= 1024.0
+        if n < 1024.0 or unit == "GB":
+            return f"{n:.1f} {unit}"
+    return f"{n:.1f} GB"
+
+
+def extract_pdf(path):
+    """Extract per-page text and metadata from a PDF using pdftotext/pdfinfo.
+    Returns (pages_list, metadata_dict)."""
+    pdftotext = shutil.which("pdftotext")
+    if not pdftotext:
+        raise OSError("pdftotext is not installed")
+    res = subprocess.run(
+        [pdftotext, "-enc", "UTF-8", path, "-"],
+        capture_output=True, text=True, check=False,
+    )
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "could not read PDF").strip().splitlines()[0]
+        raise OSError(err)
+    raw = res.stdout
+    # pdftotext separates pages with form feed (\f) and ends with a trailing \f.
+    parts = raw.split("\f")
+    if len(parts) > 1 and parts[-1] == "":
+        parts = parts[:-1]
+    pages = [p.strip("\r\n") for p in parts] if parts else [""]
+
+    meta = {}
+    pdfinfo = shutil.which("pdfinfo")
+    if pdfinfo:
+        info = subprocess.run([pdfinfo, path], capture_output=True, text=True, check=False)
+        if info.returncode == 0:
+            for line in info.stdout.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    meta[k.strip()] = v.strip()
+    try:
+        reported_pages = int(meta.get("Pages", "0"))
+    except ValueError:
+        reported_pages = 0
+    if reported_pages > len(pages):
+        pages.extend([""] * (reported_pages - len(pages)))
+    if not pages:
+        pages = [""]
+    return pages, meta
+
+
+class DocumentWindow(Gtk.ApplicationWindow):
+    """One Sona Document Reader window."""
+
+    def __init__(self, app, path=None):
+        super().__init__(application=app, default_width=780, default_height=580)
+        self.path = None
+        self.pages = []
+        self.meta = {}
+        self.page_index = 0
+        self.last_find = ""
+        self.last_case = False
+        self._ocr_busy = False
+
+        settings = load_settings()
+        self.whole_mode = bool(settings.get("whole_mode", False))
+        self.font_pt = max(MIN_FONT_PT, min(MAX_FONT_PT, int(settings.get("font_pt", DEFAULT_FONT_PT))))
+
+        self.accels = Gtk.AccelGroup()
+        self.add_accel_group(self.accels)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        self.menubar = Gtk.MenuBar()
+        self._build_menus()
+        root.pack_start(self.menubar, False, False, 0)
+
+        self.buffer = Gtk.TextBuffer()
+        self.view = Gtk.TextView(buffer=self.buffer, editable=False, wrap_mode=Gtk.WrapMode.WORD)
+        self.view.set_cursor_visible(True)
+        self.view.set_left_margin(10)
+        self.view.set_right_margin(10)
+        self.view.set_top_margin(8)
+        self.view.set_bottom_margin(8)
+        self._css = Gtk.CssProvider()
+        self.view.get_style_context().add_provider(self._css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._apply_font()
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(self.view)
+        root.pack_start(scroll, True, True, 0)
+
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_margin_start(8)
+        self.status.set_margin_end(8)
+        self.status.set_margin_top(4)
+        self.status.set_margin_bottom(4)
+        root.pack_start(self.status, False, False, 0)
+
+        self.connect("key-press-event", self._on_key_press)
+        self.connect("destroy", lambda *_: self._remember_position())
+
+        self.show_all()
+        self.view.grab_focus()
+        if path:
+            self.load_document(path)
+        else:
+            self.set_title("Sona Document Reader")
+            self.announce("Sona Document Reader. Press Control+O to open a PDF document.")
+
+    # ----- menus -----
+
+    def _add_item(self, menu, label, callback, key=None, mods=0):
+        item = Gtk.MenuItem(label=label, use_underline=True)
+        item.connect("activate", lambda *_: callback())
+        if key is not None:
+            item.add_accelerator("activate", self.accels, key, mods, Gtk.AccelFlags.VISIBLE)
+        menu.append(item)
+        return item
+
+    def _build_menus(self):
+        ctrl = Gdk.ModifierType.CONTROL_MASK
+        shift = Gdk.ModifierType.SHIFT_MASK
+        alt = Gdk.ModifierType.MOD1_MASK
+
+        file_menu = Gtk.Menu()
+        self._add_item(file_menu, "_Open...", self.open_dialog, Gdk.KEY_o, ctrl)
+        self._add_item(file_menu, "_Save as Text...", self.save_text_dialog, Gdk.KEY_s, ctrl)
+        self._add_item(file_menu, "Document _Details", self.show_details, Gdk.KEY_Return, alt)
+        file_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(file_menu, "_Close", self.destroy, Gdk.KEY_w, ctrl)
+        self._add_item(file_menu, "_Quit", lambda: self.get_application().quit(), Gdk.KEY_q, ctrl)
+
+        nav_menu = Gtk.Menu()
+        self._add_item(nav_menu, "_Next Page", lambda: self.step_page(1), Gdk.KEY_Page_Down, ctrl)
+        self._add_item(nav_menu, "_Previous Page", lambda: self.step_page(-1), Gdk.KEY_Page_Up, ctrl)
+        self._add_item(nav_menu, "_First Page", lambda: self.go_to_page(0))
+        self._add_item(nav_menu, "_Last Page", lambda: self.go_to_page(len(self.pages) - 1))
+        nav_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(nav_menu, "_Go to Page...", self.goto_page_dialog, Gdk.KEY_g, ctrl)
+
+        edit_menu = Gtk.Menu()
+        self._add_item(edit_menu, "_Copy", self.copy, Gdk.KEY_c, ctrl)
+        self._add_item(edit_menu, "Select _All", self.select_all, Gdk.KEY_a, ctrl)
+        edit_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(edit_menu, "_Find...", self.find_dialog, Gdk.KEY_f, ctrl)
+        self._add_item(edit_menu, "Find _Next", lambda: self.find_again(forward=True), Gdk.KEY_F3, 0)
+        self._add_item(edit_menu, "Find Pre_vious", lambda: self.find_again(forward=False), Gdk.KEY_F3, shift)
+        edit_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(edit_menu, "Read Scanned Page with _OCR", self.ocr_current_page, Gdk.KEY_O, ctrl | shift)
+
+        view_menu = Gtk.Menu()
+        self.whole_item = Gtk.CheckMenuItem(label="_Whole Document Mode", use_underline=True)
+        self.whole_item.set_active(self.whole_mode)
+        self.whole_item.connect("toggled", self._on_whole_toggled)
+        view_menu.append(self.whole_item)
+        view_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(view_menu, "_Bigger Text", lambda: self.change_font(2), Gdk.KEY_plus, ctrl)
+        self._add_item(view_menu, "_Smaller Text", lambda: self.change_font(-2), Gdk.KEY_minus, ctrl)
+        self._add_item(view_menu, "_Reset Text Size", lambda: self.set_font(DEFAULT_FONT_PT), Gdk.KEY_0, ctrl)
+        view_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(view_menu, "Where _Am I", self.where_am_i, Gdk.KEY_L, ctrl | shift)
+
+        help_menu = Gtk.Menu()
+        self._add_item(help_menu, "_Keyboard Help", self.show_help, Gdk.KEY_F1, 0)
+
+        for title, sub in (
+            ("_File", file_menu),
+            ("_Navigate", nav_menu),
+            ("_Edit", edit_menu),
+            ("_View", view_menu),
+            ("_Help", help_menu),
+        ):
+            top = Gtk.MenuItem(label=title, use_underline=True)
+            top.set_submenu(sub)
+            self.menubar.append(top)
+
+    def _on_key_press(self, _widget, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+        kv = event.keyval
+        if ctrl and kv == Gdk.KEY_equal:
+            self.change_font(2)
+            return True
+        if alt and not ctrl and kv == Gdk.KEY_Right:
+            self.step_page(1)
+            return True
+        if alt and not ctrl and kv == Gdk.KEY_Left:
+            self.step_page(-1)
+            return True
+        return False
+
+    # ----- speech and status -----
+
+    def announce(self, text):
+        self.status.set_text(text)
+        acc = self.get_accessible()
+        if acc is not None:
+            acc.emit("announcement", text)
+
+    def display_name(self):
+        return os.path.basename(self.path) if self.path else "No document"
+
+    def _update_title(self):
+        if not self.path:
+            self.set_title("Sona Document Reader")
+            return
+        name = self.display_name()
+        if self.whole_mode:
+            self.set_title(f"{name} ({len(self.pages)} pages) - Sona Document Reader")
+        else:
+            self.set_title(f"{name} (Page {self.page_index + 1} of {len(self.pages)}) - Sona Document Reader")
+        self.view.get_accessible().set_name(name)
+
+    def _update_status(self):
+        if not self.path:
+            return
+        if self.whole_mode:
+            self.status.set_text(f"{self.display_name()} - Whole document, {len(self.pages)} pages")
+        else:
+            self.status.set_text(f"{self.display_name()} - Page {self.page_index + 1} of {len(self.pages)}")
+
+    def where_am_i(self):
+        if not self.path:
+            self.announce("No document open.")
+            return
+        it = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        line = it.get_line() + 1
+        total_lines = self.buffer.get_line_count()
+        if self.whole_mode:
+            self.announce(f"{self.display_name()}, whole document ({len(self.pages)} pages), line {line} of {total_lines}.")
+        else:
+            self.announce(
+                f"{self.display_name()}, page {self.page_index + 1} of {len(self.pages)}, line {line} of {total_lines}."
+            )
+
+    # ----- loading and rendering -----
+
+    def _remember_position(self):
+        if not self.path or not self.pages:
+            return
+        settings = load_settings()
+        positions = settings.get("positions", {})
+        if not isinstance(positions, dict):
+            positions = {}
+        positions[self.path] = self.page_index
+        # Keep only the most recent 100 entries.
+        if len(positions) > 100:
+            for old_key in list(positions.keys())[:-100]:
+                del positions[old_key]
+        settings["positions"] = positions
+        save_settings(settings)
+
+    def load_document(self, path):
+        self._remember_position()
+        path = uri_to_path(path)
+        if not os.path.isfile(path):
+            self.announce(f"Couldn't open {os.path.basename(path)}: file not found.")
+            return False
+        try:
+            pages, meta = extract_pdf(path)
+        except OSError as e:
+            self.announce(f"Couldn't open {os.path.basename(path)}: {e}")
+            return False
+        self.path = path
+        self.pages = pages
+        self.meta = meta
+        saved_pos = load_settings().get("positions", {}).get(path, 0)
+        if isinstance(saved_pos, int) and 0 <= saved_pos < len(pages):
+            self.page_index = saved_pos
+        else:
+            self.page_index = 0
+        self._render_view()
+        all_blank = all(not p.strip() for p in pages)
+        if all_blank:
+            self.announce(
+                f"Opened {self.display_name()}, {len(pages)} pages. "
+                "This PDF appears to be scanned images with no selectable text. "
+                "Press Control+Shift+O to read a page with OCR."
+            )
+        else:
+            page_note = f", page {self.page_index + 1} of {len(pages)}" if not self.whole_mode else f", {len(pages)} pages"
+            self.announce(f"Opened {self.display_name()}{page_note}.")
+        return True
+
+    def full_text(self):
+        chunks = []
+        for idx, page in enumerate(self.pages, 1):
+            chunks.append(f"--- Page {idx} of {len(self.pages)} ---\n\n{page.strip() or '(blank page)'}")
+        return "\n\n".join(chunks) + "\n"
+
+    def _render_view(self):
+        if not self.pages:
+            self.buffer.set_text("")
+            self._update_title()
+            return
+        if self.whole_mode:
+            text = self.full_text()
+        else:
+            body = self.pages[self.page_index].strip()
+            text = body if body else f"(Page {self.page_index + 1} has no selectable text. Press Control+Shift+O for OCR.)"
+        self.buffer.set_text(text)
+        self.buffer.place_cursor(self.buffer.get_start_iter())
+        self.view.scroll_to_iter(self.buffer.get_start_iter(), 0.0, False, 0.0, 0.0)
+        self._update_title()
+        self._update_status()
+
+    # ----- page navigation -----
+
+    def go_to_page(self, idx):
+        if not self.pages:
+            self.announce("No document open.")
+            return
+        idx = max(0, min(len(self.pages) - 1, idx))
+        if self.whole_mode:
+            self.whole_mode = False
+            self.whole_item.set_active(False)
+        self.page_index = idx
+        self._remember_position()
+        self._render_view()
+        self.announce(f"Page {self.page_index + 1} of {len(self.pages)}.")
+
+    def step_page(self, delta):
+        if not self.pages:
+            self.announce("No document open.")
+            return
+        target = self.page_index + delta
+        if target < 0:
+            self.announce("Already on the first page.")
+            return
+        if target >= len(self.pages):
+            self.announce("Already on the last page.")
+            return
+        self.go_to_page(target)
+
+    def goto_page_dialog(self):
+        if not self.pages:
+            self.announce("No document open.")
+            return
+        total = len(self.pages)
+        dialog = Gtk.Dialog(title="Go to Page", transient_for=self, modal=True)
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("_Go", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        area = dialog.get_content_area()
+        area.set_spacing(6)
+        area.set_border_width(12)
+        label = Gtk.Label(label=f"_Page number (1 to {total}):", use_underline=True, xalign=0)
+        entry = Gtk.Entry(text=str(self.page_index + 1), activates_default=True, width_chars=16)
+        label.set_mnemonic_widget(entry)
+        area.add(label)
+        area.add(entry)
+        dialog.show_all()
+        entry.grab_focus()
+        entry.select_region(0, -1)
+        ans = dialog.run()
+        raw = entry.get_text().strip()
+        dialog.destroy()
+        if ans == Gtk.ResponseType.OK:
+            try:
+                num = int(raw)
+                if num < 1 or num > total:
+                    raise ValueError
+            except ValueError:
+                self.announce(f"Give a page number from 1 to {total}.")
+                self.view.grab_focus()
+                return
+            self.go_to_page(num - 1)
+        self.view.grab_focus()
+
+    # ----- search (across all pages!) -----
+
+    def _search_in_buffer(self, query, case_sensitive, forward, from_edge=False):
+        flags = 0 if case_sensitive else Gtk.TextSearchFlags.CASE_INSENSITIVE
+        if forward:
+            if from_edge:
+                start = self.buffer.get_start_iter()
+            else:
+                sel = self.buffer.get_selection_bounds()
+                start = sel[1] if sel else self.buffer.get_iter_at_mark(self.buffer.get_insert())
+            return start.forward_search(query, flags, None)
+        if from_edge:
+            start = self.buffer.get_end_iter()
+        else:
+            sel = self.buffer.get_selection_bounds()
+            start = sel[0] if sel else self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        return start.backward_search(query, flags, None)
+
+    def _do_find(self, query, case_sensitive=False, forward=True):
+        if not query or not self.pages:
+            return False
+        self.last_find = query
+        self.last_case = case_sensitive
+        found = self._search_in_buffer(query, case_sensitive, forward, from_edge=False)
+        if found:
+            m_start, m_end = found
+            self.buffer.select_range(m_start, m_end)
+            self.view.scroll_to_iter(m_start, 0.2, False, 0.0, 0.5)
+            line = m_start.get_line() + 1
+            if self.whole_mode:
+                self.announce(f"Found on line {line}.")
+            else:
+                self.announce(f"Found on page {self.page_index + 1}, line {line}.")
+            return True
+
+        if self.whole_mode:
+            found = self._search_in_buffer(query, case_sensitive, forward, from_edge=True)
+            if found:
+                m_start, m_end = found
+                self.buffer.select_range(m_start, m_end)
+                self.view.scroll_to_iter(m_start, 0.2, False, 0.0, 0.5)
+                self.announce(f"Found on line {m_start.get_line() + 1}.")
+                return True
+            self.announce(f"Not found: {query}.")
+            return False
+
+        # Search subsequent (or preceding) pages wrapping around.
+        needle = query if case_sensitive else query.lower()
+        n = len(self.pages)
+        step = 1 if forward else -1
+        for offset in range(1, n + 1):
+            idx = (self.page_index + offset * step) % n
+            hay = self.pages[idx] if case_sensitive else self.pages[idx].lower()
+            if needle in hay:
+                self.page_index = idx
+                self._remember_position()
+                self._render_view()
+                found = self._search_in_buffer(query, case_sensitive, forward, from_edge=True)
+                if found:
+                    m_start, m_end = found
+                    self.buffer.select_range(m_start, m_end)
+                    self.view.scroll_to_iter(m_start, 0.2, False, 0.0, 0.5)
+                    self.announce(f"Found on page {idx + 1}, line {m_start.get_line() + 1}.")
+                    return True
+        self.announce(f"Not found: {query}.")
+        return False
+
+    def find_again(self, forward=True):
+        if not self.last_find:
+            self.find_dialog()
+            return
+        self._do_find(self.last_find, self.last_case, forward=forward)
+
+    def find_dialog(self):
+        if not self.pages:
+            self.announce("No document open.")
+            return
+        dialog = Gtk.Dialog(title="Find", transient_for=self, modal=True)
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("_Find", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        area = dialog.get_content_area()
+        area.set_spacing(6)
+        area.set_border_width(12)
+        label = Gtk.Label(label="_Find what:", use_underline=True, xalign=0)
+        entry = Gtk.Entry(text=self.last_find, activates_default=True, width_chars=36)
+        label.set_mnemonic_widget(entry)
+        case_box = Gtk.CheckButton(label="_Match case", use_underline=True)
+        case_box.set_active(self.last_case)
+        area.add(label)
+        area.add(entry)
+        area.add(case_box)
+        dialog.show_all()
+        entry.grab_focus()
+        entry.select_region(0, -1)
+        ans = dialog.run()
+        query = entry.get_text()
+        case = case_box.get_active()
+        dialog.destroy()
+        if ans == Gtk.ResponseType.OK and query:
+            self._do_find(query, case, forward=True)
+        self.view.grab_focus()
+
+    # ----- OCR for scanned page -----
+
+    def ocr_current_page(self):
+        if not self.path or not self.pages:
+            self.announce("No document open.")
+            return
+        if self._ocr_busy:
+            self.announce("Still running OCR on this page.")
+            return
+        pdftoppm = shutil.which("pdftoppm")
+        tess = shutil.which("tesseract")
+        if not pdftoppm or not tess:
+            self.announce("OCR requires pdftoppm and tesseract, which are not installed.")
+            return
+        page_num = self.page_index + 1
+        target = self.path
+        self._ocr_busy = True
+        self.announce(f"Reading scanned page {page_num} with OCR.")
+
+        def work():
+            tmp_dir = tempfile.mkdtemp(prefix="sona-pdf-ocr-")
+            try:
+                prefix = os.path.join(tmp_dir, "page")
+                r1 = subprocess.run(
+                    [pdftoppm, "-png", "-r", "200", "-f", str(page_num), "-l", str(page_num), target, prefix],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+                if r1.returncode != 0:
+                    raise OSError((r1.stderr or "pdftoppm failed").strip().splitlines()[0])
+                pngs = sorted(os.path.join(tmp_dir, f) for f in os.listdir(tmp_dir) if f.endswith(".png"))
+                if not pngs:
+                    raise OSError("could not render PDF page")
+                r2 = subprocess.run(
+                    [tess, pngs[0], "stdout", "--psm", "3"],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+                if r2.returncode != 0:
+                    raise OSError((r2.stderr or "tesseract failed").strip().splitlines()[0])
+                text, trouble = r2.stdout.strip(), None
+            except (OSError, subprocess.TimeoutExpired) as e:
+                text, trouble = "", str(e)
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+            def done():
+                self._ocr_busy = False
+                if trouble:
+                    self.announce(f"Couldn't run OCR on page {page_num}: {trouble}")
+                elif not text:
+                    self.announce(f"No words were found on page {page_num}.")
+                else:
+                    self.pages[page_num - 1] = text
+                    self._render_view()
+                    self.announce(f"OCR finished for page {page_num}.")
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ----- file, clipboard, view, help -----
+
+    def copy(self):
+        self.buffer.copy_clipboard(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD))
+
+    def select_all(self):
+        self.buffer.select_range(self.buffer.get_start_iter(), self.buffer.get_end_iter())
+        self.announce("Selected all text.")
+
+    def open_dialog(self):
+        dialog = Gtk.FileChooserDialog(
+            title="Open PDF document", transient_for=self, modal=True,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("_Open", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        filt = Gtk.FileFilter()
+        filt.set_name("PDF documents")
+        filt.add_mime_type("application/pdf")
+        filt.add_pattern("*.pdf")
+        filt.add_pattern("*.PDF")
+        dialog.add_filter(filt)
+        if self.path and os.path.isdir(os.path.dirname(self.path)):
+            dialog.set_current_folder(os.path.dirname(self.path))
+        ans = dialog.run()
+        chosen = dialog.get_filename() if ans == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        if chosen:
+            self.load_document(chosen)
+        self.view.grab_focus()
+
+    def save_text_dialog(self):
+        if not self.path or not self.pages:
+            self.announce("No document open.")
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Save document as plain text", transient_for=self, modal=True,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dialog.set_do_overwrite_confirmation(True)
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("_Save", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.set_current_folder(os.path.dirname(self.path))
+        stem = os.path.splitext(os.path.basename(self.path))[0]
+        dialog.set_current_name(f"{stem}.txt")
+        ans = dialog.run()
+        chosen = dialog.get_filename() if ans == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        if not chosen:
+            self.view.grab_focus()
+            return
+        try:
+            with open(chosen, "w", encoding="utf-8") as f:
+                f.write(self.full_text())
+        except OSError as e:
+            self.announce(f"Couldn't save text: {e.strerror or e}.")
+        else:
+            self.announce(f"Saved plain text as {os.path.basename(chosen)}.")
+        self.view.grab_focus()
+
+    def show_details(self):
+        if not self.path:
+            self.announce("No document open.")
+            return
+        try:
+            fsize = size_words(os.stat(self.path).st_size)
+        except OSError:
+            fsize = "unknown"
+        total_words = sum(len(p.split()) for p in self.pages)
+        lines = [
+            f"File: {self.display_name()}",
+            f"Folder: {os.path.dirname(self.path)}",
+            f"Pages: {len(self.pages)}",
+            f"Current page: {self.page_index + 1}",
+            f"Words: {total_words}",
+            f"File size: {fsize}",
+        ]
+        for key in ("Title", "Author", "Subject", "Creator"):
+            if self.meta.get(key):
+                lines.append(f"{key}: {self.meta[key]}")
+        self._show_text_dialog("Document Details", "\n".join(lines))
+
+    def _on_whole_toggled(self, item):
+        self.whole_mode = item.get_active()
+        settings = load_settings()
+        settings["whole_mode"] = self.whole_mode
+        save_settings(settings)
+        self._render_view()
+        self.announce("Whole document mode." if self.whole_mode else f"Page by page mode, page {self.page_index + 1} of {len(self.pages)}.")
+
+    def _apply_font(self):
+        self._css.load_from_data(f"textview {{ font-size: {self.font_pt}pt; }}".encode("utf-8"))
+
+    def set_font(self, pt):
+        self.font_pt = max(MIN_FONT_PT, min(MAX_FONT_PT, pt))
+        self._apply_font()
+        settings = load_settings()
+        settings["font_pt"] = self.font_pt
+        save_settings(settings)
+        self.announce(f"Text size {self.font_pt} points.")
+
+    def change_font(self, delta):
+        self.set_font(self.font_pt + delta)
+
+    def _show_text_dialog(self, title, text):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True,
+                            default_width=560, default_height=380)
+        dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
+        dialog.set_default_response(Gtk.ResponseType.CLOSE)
+        view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, accepts_tab=False)
+        view.get_accessible().set_name(title)
+        view.get_buffer().set_text(text)
+        view.get_buffer().place_cursor(view.get_buffer().get_start_iter())
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.add(view)
+        dialog.get_content_area().add(scroll)
+        dialog.show_all()
+        view.grab_focus()
+        dialog.run()
+        dialog.destroy()
+        self.view.grab_focus()
+
+    def show_help(self):
+        self._show_text_dialog("Keyboard Help", HELP_TEXT)
+
+
+def main():
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print(__doc__.strip())
+        return 0
+    if sys.argv[1:2] == ["--version"]:
+        print("sona-documents 1.0")
+        return 0
+
+    GLib.set_prgname("sona-documents")
+    Gdk.set_program_class("sona-documents")
+    GLib.set_application_name("Sona Document Reader")
+
+    app = Gtk.Application(
+        application_id="org.sona.Documents",
+        flags=Gio.ApplicationFlags.HANDLES_OPEN | Gio.ApplicationFlags.NON_UNIQUE,
+    )
+
+    def on_activate(application):
+        DocumentWindow(application).present()
+
+    def on_open(application, files, _count, _hint):
+        for gf in files:
+            path = gf.get_path() or gf.get_uri()
+            DocumentWindow(application, path).present()
+
+    app.connect("activate", on_activate)
+    app.connect("open", on_open)
+    return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

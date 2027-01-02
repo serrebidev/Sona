@@ -1,0 +1,561 @@
+#!/usr/bin/env python3
+"""sona-pictures: Sona Picture Viewer, an accessible picture viewer for Sona.
+
+    sona-pictures [IMAGE]
+
+Opens a picture, announces its name, size in pixels, and position in its
+folder, lets you step through neighboring pictures with the keyboard, rotate,
+zoom, inspect details, and read text in the picture with OCR (tesseract).
+"""
+
+import datetime
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from urllib.parse import unquote, urlsplit
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".svg")
+
+HELP_TEXT = """Sona Picture Viewer keyboard help
+
+Moving between pictures in this folder
+  Right Arrow, Space, or Page Down: Next picture.
+  Left Arrow, Backspace, or Page Up: Previous picture.
+  Home: First picture.
+  End: Last picture.
+
+Reading and inspecting
+  Control+T: Look for words in this picture (OCR) and read them.
+  Alt+Enter or I: Picture details (size, dimensions, date, folder position).
+
+View and image controls
+  Control+Plus or Control+Equal: Zoom in.
+  Control+Minus: Zoom out.
+  Control+0: Fit picture to window.
+  Control+1: Actual size (100 percent).
+  Control+R: Rotate right 90 degrees.
+  Control+L: Rotate left 90 degrees.
+  H: Flip horizontally.
+
+File
+  Control+O: Open another picture.
+  Control+S: Save a copy (for example after rotating).
+  Control+W or Control+Q: Close.
+  F1: This keyboard help.
+
+Every action is also in the File, Image, View, and Help menus (Alt+F, Alt+I,
+Alt+V, Alt+H).
+"""
+
+
+def uri_to_path(arg):
+    if arg.startswith("file://"):
+        return unquote(urlsplit(arg).path)
+    return os.path.abspath(os.path.expanduser(arg))
+
+
+def size_words(n):
+    if n < 1024:
+        return f"{n} bytes"
+    for unit in ("KB", "MB", "GB"):
+        n /= 1024.0
+        if n < 1024.0 or unit == "GB":
+            return f"{n:.1f} {unit}"
+    return f"{n:.1f} GB"
+
+
+def list_sibling_images(path):
+    folder = os.path.dirname(os.path.abspath(path))
+    try:
+        names = [
+            os.path.join(folder, e.name)
+            for e in os.scandir(folder)
+            if e.is_file() and e.name.lower().endswith(IMAGE_EXTS)
+        ]
+    except OSError:
+        return [os.path.abspath(path)]
+    names.sort(key=lambda p: os.path.basename(p).lower())
+    target = os.path.abspath(path)
+    if target not in names and os.path.isfile(target):
+        names.append(target)
+        names.sort(key=lambda p: os.path.basename(p).lower())
+    return names
+
+
+class PictureWindow(Gtk.ApplicationWindow):
+    """One Sona Picture Viewer window."""
+
+    def __init__(self, app, path=None):
+        super().__init__(application=app, default_width=860, default_height=640)
+        self.path = None
+        self.siblings = []
+        self.index = -1
+        self.orig_pixbuf = None
+        self.cur_pixbuf = None
+        self.fit_mode = True
+        self.zoom = 1.0
+        self.rotation = 0
+        self.flipped = False
+        self._ocr_busy = False
+
+        self.accels = Gtk.AccelGroup()
+        self.add_accel_group(self.accels)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(root)
+
+        self.menubar = Gtk.MenuBar()
+        self._build_menus()
+        root.pack_start(self.menubar, False, False, 0)
+
+        self.scroll = Gtk.ScrolledWindow()
+        self.scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.scroll.set_can_focus(True)
+        self.image_widget = Gtk.Image()
+        self.scroll.add(self.image_widget)
+        root.pack_start(self.scroll, True, True, 0)
+
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_margin_start(8)
+        self.status.set_margin_end(8)
+        self.status.set_margin_top(4)
+        self.status.set_margin_bottom(4)
+        root.pack_start(self.status, False, False, 0)
+
+        self.connect("key-press-event", self._on_key_press)
+        self.scroll.connect("size-allocate", lambda *_: self.fit_mode and self._render())
+
+        self.show_all()
+        self.scroll.grab_focus()
+        if path:
+            self.load_image(path)
+        else:
+            self.set_title("Sona Picture Viewer")
+            self.announce("Sona Picture Viewer. Press Control+O to open a picture.")
+
+    # ----- menus -----
+
+    def _add_item(self, menu, label, callback, key=None, mods=0):
+        item = Gtk.MenuItem(label=label, use_underline=True)
+        item.connect("activate", lambda *_: callback())
+        if key is not None:
+            item.add_accelerator("activate", self.accels, key, mods, Gtk.AccelFlags.VISIBLE)
+        menu.append(item)
+        return item
+
+    def _build_menus(self):
+        ctrl = Gdk.ModifierType.CONTROL_MASK
+        alt = Gdk.ModifierType.MOD1_MASK
+
+        file_menu = Gtk.Menu()
+        self._add_item(file_menu, "_Open...", self.open_dialog, Gdk.KEY_o, ctrl)
+        self._add_item(file_menu, "_Save Copy...", self.save_copy_dialog, Gdk.KEY_s, ctrl)
+        file_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(file_menu, "_Close", self.destroy, Gdk.KEY_w, ctrl)
+        self._add_item(file_menu, "_Quit", lambda: self.get_application().quit(), Gdk.KEY_q, ctrl)
+
+        image_menu = Gtk.Menu()
+        self._add_item(image_menu, "_Next Picture", lambda: self.step(1))
+        self._add_item(image_menu, "_Previous Picture", lambda: self.step(-1))
+        self._add_item(image_menu, "_First Picture", lambda: self.jump_to(0))
+        self._add_item(image_menu, "_Last Picture", lambda: self.jump_to(-1))
+        image_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(image_menu, "Rotate _Right", lambda: self.rotate(90), Gdk.KEY_r, ctrl)
+        self._add_item(image_menu, "Rotate L_eft", lambda: self.rotate(-90), Gdk.KEY_l, ctrl)
+        self._add_item(image_menu, "Flip _Horizontally", self.flip_horizontal)
+        image_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(image_menu, "Read _Text in Picture (OCR)", self.read_text_ocr, Gdk.KEY_t, ctrl)
+
+        view_menu = Gtk.Menu()
+        self._add_item(view_menu, "Zoom _In", lambda: self.change_zoom(1.25), Gdk.KEY_plus, ctrl)
+        self._add_item(view_menu, "Zoom _Out", lambda: self.change_zoom(0.8), Gdk.KEY_minus, ctrl)
+        self._add_item(view_menu, "_Fit to Window", self.zoom_fit, Gdk.KEY_0, ctrl)
+        self._add_item(view_menu, "_Actual Size", self.zoom_actual, Gdk.KEY_1, ctrl)
+        view_menu.append(Gtk.SeparatorMenuItem())
+        self._add_item(view_menu, "Picture _Details", self.show_details, Gdk.KEY_Return, alt)
+
+        help_menu = Gtk.Menu()
+        self._add_item(help_menu, "_Keyboard Help", self.show_help, Gdk.KEY_F1, 0)
+
+        for title, sub in (("_File", file_menu), ("_Image", image_menu), ("_View", view_menu), ("_Help", help_menu)):
+            top = Gtk.MenuItem(label=title, use_underline=True)
+            top.set_submenu(sub)
+            self.menubar.append(top)
+
+    def _on_key_press(self, _widget, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+        kv = event.keyval
+        if ctrl and kv == Gdk.KEY_equal:
+            self.change_zoom(1.25)
+            return True
+        if not ctrl and not alt:
+            if kv in (Gdk.KEY_Right, Gdk.KEY_space, Gdk.KEY_Page_Down):
+                self.step(1)
+                return True
+            if kv in (Gdk.KEY_Left, Gdk.KEY_BackSpace, Gdk.KEY_Page_Up):
+                self.step(-1)
+                return True
+            if kv == Gdk.KEY_Home:
+                self.jump_to(0)
+                return True
+            if kv == Gdk.KEY_End:
+                self.jump_to(-1)
+                return True
+            if kv in (Gdk.KEY_h, Gdk.KEY_H):
+                self.flip_horizontal()
+                return True
+            if kv in (Gdk.KEY_i, Gdk.KEY_I):
+                self.say_summary()
+                return True
+        return False
+
+    # ----- speech and status -----
+
+    def announce(self, text):
+        self.status.set_text(text)
+        acc = self.get_accessible()
+        if acc is not None:
+            acc.emit("announcement", text)
+
+    def summary_text(self):
+        if not self.path or self.cur_pixbuf is None:
+            return "No picture open."
+        name = os.path.basename(self.path)
+        w = self.cur_pixbuf.get_width()
+        h = self.cur_pixbuf.get_height()
+        pos = f", {self.index + 1} of {len(self.siblings)}" if self.siblings else ""
+        return f"{name}, {w} by {h} pixels{pos}."
+
+    def say_summary(self):
+        self.announce(self.summary_text())
+
+    # ----- loading and rendering -----
+
+    def load_image(self, path):
+        path = uri_to_path(path)
+        if not os.path.isfile(path):
+            self.announce(f"Couldn't open {os.path.basename(path)}: file not found.")
+            return False
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file(path)
+            pb = pb.apply_embedded_orientation() or pb
+        except GLib.Error as e:
+            self.announce(f"Couldn't open {os.path.basename(path)}: {e.message}")
+            return False
+        self.path = path
+        self.siblings = list_sibling_images(path)
+        self.index = self.siblings.index(path) if path in self.siblings else 0
+        self.orig_pixbuf = pb
+        self.cur_pixbuf = pb
+        self.rotation = 0
+        self.flipped = False
+        self.fit_mode = True
+        self.zoom = 1.0
+        name = os.path.basename(path)
+        self.set_title(f"{name} - Sona Picture Viewer")
+        self.scroll.get_accessible().set_name(self.summary_text())
+        self._render()
+        self.announce(self.summary_text())
+        return True
+
+    def _rebuild_cur_pixbuf(self):
+        if self.orig_pixbuf is None:
+            return
+        pb = self.orig_pixbuf
+        angle = self.rotation % 360
+        if angle == 90:
+            pb = pb.rotate_simple(GdkPixbuf.PixbufRotation.CLOCKWISE)
+        elif angle == 180:
+            pb = pb.rotate_simple(GdkPixbuf.PixbufRotation.UPSIDEDOWN)
+        elif angle == 270:
+            pb = pb.rotate_simple(GdkPixbuf.PixbufRotation.COUNTERCLOCKWISE)
+        if self.flipped:
+            pb = pb.flip(True)
+        self.cur_pixbuf = pb
+        self._render()
+
+    def _render(self):
+        if self.cur_pixbuf is None:
+            return
+        pw = self.cur_pixbuf.get_width()
+        ph = self.cur_pixbuf.get_height()
+        if pw <= 0 or ph <= 0:
+            return
+        if self.fit_mode:
+            alloc = self.scroll.get_allocation()
+            aw = max(alloc.width - 12, 200)
+            ah = max(alloc.height - 12, 200)
+            scale = min(aw / pw, ah / ph, 1.0)
+            self.zoom = scale
+        else:
+            scale = self.zoom
+        tw = max(1, int(round(pw * scale)))
+        th = max(1, int(round(ph * scale)))
+        if tw == pw and th == ph:
+            shown = self.cur_pixbuf
+        else:
+            shown = self.cur_pixbuf.scale_simple(tw, th, GdkPixbuf.InterpType.BILINEAR)
+        self.image_widget.set_from_pixbuf(shown)
+
+    # ----- navigation and transforms -----
+
+    def step(self, delta):
+        if not self.siblings:
+            self.announce("No pictures in this folder.")
+            return
+        if len(self.siblings) == 1:
+            self.announce("This is the only picture in this folder.")
+            return
+        new_idx = (self.index + delta) % len(self.siblings)
+        self.load_image(self.siblings[new_idx])
+
+    def jump_to(self, idx):
+        if not self.siblings:
+            self.announce("No pictures in this folder.")
+            return
+        target = len(self.siblings) - 1 if idx < 0 else min(idx, len(self.siblings) - 1)
+        self.load_image(self.siblings[target])
+
+    def rotate(self, degrees):
+        if self.orig_pixbuf is None:
+            self.announce("No picture open.")
+            return
+        self.rotation = (self.rotation + degrees) % 360
+        self._rebuild_cur_pixbuf()
+        direction = "right" if degrees > 0 else "left"
+        self.announce(f"Rotated {direction}. Now at {self.rotation} degrees.")
+
+    def flip_horizontal(self):
+        if self.orig_pixbuf is None:
+            self.announce("No picture open.")
+            return
+        self.flipped = not self.flipped
+        self._rebuild_cur_pixbuf()
+        self.announce("Flipped horizontally.")
+
+    def change_zoom(self, factor):
+        if self.cur_pixbuf is None:
+            self.announce("No picture open.")
+            return
+        self.fit_mode = False
+        self.zoom = max(0.1, min(8.0, self.zoom * factor))
+        self._render()
+        self.announce(f"Zoom {int(round(self.zoom * 100))} percent.")
+
+    def zoom_fit(self):
+        if self.cur_pixbuf is None:
+            self.announce("No picture open.")
+            return
+        self.fit_mode = True
+        self._render()
+        self.announce(f"Fit to window, {int(round(self.zoom * 100))} percent.")
+
+    def zoom_actual(self):
+        if self.cur_pixbuf is None:
+            self.announce("No picture open.")
+            return
+        self.fit_mode = False
+        self.zoom = 1.0
+        self._render()
+        self.announce("Actual size, 100 percent.")
+
+    # ----- dialogs and OCR -----
+
+    def open_dialog(self):
+        dialog = Gtk.FileChooserDialog(
+            title="Open picture", transient_for=self, modal=True,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("_Open", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        filt = Gtk.FileFilter()
+        filt.set_name("Pictures")
+        filt.add_pixbuf_formats()
+        dialog.add_filter(filt)
+        if self.path and os.path.isdir(os.path.dirname(self.path)):
+            dialog.set_current_folder(os.path.dirname(self.path))
+        ans = dialog.run()
+        chosen = dialog.get_filename() if ans == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        if chosen:
+            self.load_image(chosen)
+        self.scroll.grab_focus()
+
+    def save_copy_dialog(self):
+        if self.cur_pixbuf is None:
+            self.announce("No picture open.")
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Save picture copy", transient_for=self, modal=True,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dialog.set_do_overwrite_confirmation(True)
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("_Save", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        if self.path:
+            dialog.set_current_folder(os.path.dirname(self.path))
+            stem, ext = os.path.splitext(os.path.basename(self.path))
+            out_ext = ext if ext.lower() in (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff") else ".png"
+            dialog.set_current_name(f"{stem} (copy){out_ext}")
+        ans = dialog.run()
+        chosen = dialog.get_filename() if ans == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        if not chosen:
+            self.scroll.grab_focus()
+            return
+        ext = os.path.splitext(chosen)[1].lower()
+        fmt = {".jpg": "jpeg", ".jpeg": "jpeg", ".bmp": "bmp", ".tif": "tiff", ".tiff": "tiff"}.get(ext, "png")
+        try:
+            self.cur_pixbuf.savev(chosen, fmt, [], [])
+        except GLib.Error as e:
+            self.announce(f"Couldn't save copy: {e.message}")
+        else:
+            self.announce(f"Saved copy as {os.path.basename(chosen)}.")
+        self.scroll.grab_focus()
+
+    def show_details(self):
+        if not self.path or self.cur_pixbuf is None:
+            self.announce("No picture open.")
+            return
+        try:
+            st = os.stat(self.path)
+            fsize = size_words(st.st_size)
+            mtime = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+        except OSError:
+            fsize, mtime = "unknown", "unknown"
+        fmt_info = GdkPixbuf.Pixbuf.get_file_info(self.path)[0]
+        fmt_name = fmt_info.get_name().upper() if fmt_info else os.path.splitext(self.path)[1].lstrip(".").upper()
+        lines = [
+            f"Name: {os.path.basename(self.path)}",
+            f"Folder: {os.path.dirname(self.path)}",
+            f"Position: {self.index + 1} of {len(self.siblings)}",
+            f"Dimensions: {self.cur_pixbuf.get_width()} by {self.cur_pixbuf.get_height()} pixels",
+            f"Format: {fmt_name}",
+            f"File size: {fsize}",
+            f"Modified: {mtime}",
+            f"Zoom: {int(round(self.zoom * 100))} percent" + (" (fit to window)" if self.fit_mode else ""),
+        ]
+        if self.rotation:
+            lines.append(f"Rotated: {self.rotation} degrees")
+        if self.flipped:
+            lines.append("Flipped: horizontally")
+        self._show_text_dialog("Picture Details", "\n".join(lines))
+
+    def read_text_ocr(self):
+        if not self.path:
+            self.announce("No picture open.")
+            return
+        if self._ocr_busy:
+            self.announce("Still reading words from the picture.")
+            return
+        tess = shutil.which("tesseract")
+        if not tess:
+            self.announce("Text reading is not available: tesseract is not installed.")
+            return
+        target = self.path
+        name = os.path.basename(target)
+        self._ocr_busy = True
+        self.announce(f"Looking for words in {name}.")
+
+        def work():
+            try:
+                res = subprocess.run(
+                    [tess, target, "stdout", "--psm", "3"],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+                if res.returncode != 0:
+                    err = (res.stderr or res.stdout or "tesseract failed").strip().splitlines()[0]
+                    text, trouble = "", err
+                else:
+                    text, trouble = res.stdout.strip(), None
+            except (OSError, subprocess.TimeoutExpired) as e:
+                text, trouble = "", str(e)
+
+            def done():
+                self._ocr_busy = False
+                if trouble:
+                    self.announce(f"Couldn't read words in {name}: {trouble}")
+                elif not text:
+                    self.announce(f"No words were found in {name}.")
+                else:
+                    self.announce(f"Found text in {name}.")
+                    self._show_text_dialog(f"Text in {name}", text, allow_copy=True)
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_text_dialog(self, title, text, allow_copy=False):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True,
+                            default_width=560, default_height=380)
+        if allow_copy:
+            dialog.add_button("_Copy Text", 1)
+        dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
+        dialog.set_default_response(Gtk.ResponseType.CLOSE)
+        view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, accepts_tab=False)
+        view.get_accessible().set_name(title)
+        view.get_buffer().set_text(text)
+        view.get_buffer().place_cursor(view.get_buffer().get_start_iter())
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.add(view)
+        dialog.get_content_area().add(scroll)
+        dialog.show_all()
+        view.grab_focus()
+        while True:
+            ans = dialog.run()
+            if ans == 1:
+                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+                self.announce("Copied text to clipboard.")
+                continue
+            break
+        dialog.destroy()
+        self.scroll.grab_focus()
+
+    def show_help(self):
+        self._show_text_dialog("Keyboard Help", HELP_TEXT)
+
+
+def main():
+    if sys.argv[1:2] in (["--help"], ["-h"]):
+        print(__doc__.strip())
+        return 0
+    if sys.argv[1:2] == ["--version"]:
+        print("sona-pictures 1.0")
+        return 0
+
+    GLib.set_prgname("sona-pictures")
+    Gdk.set_program_class("sona-pictures")
+    GLib.set_application_name("Sona Picture Viewer")
+
+    app = Gtk.Application(
+        application_id="org.sona.Pictures",
+        flags=Gio.ApplicationFlags.HANDLES_OPEN | Gio.ApplicationFlags.NON_UNIQUE,
+    )
+
+    def on_activate(application):
+        PictureWindow(application).present()
+
+    def on_open(application, files, _count, _hint):
+        for gf in files:
+            path = gf.get_path() or gf.get_uri()
+            PictureWindow(application, path).present()
+
+    app.connect("activate", on_activate)
+    app.connect("open", on_open)
+    return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -454,7 +454,7 @@ in
   # need a terminal (Terminal=true in their menu entry) open in it too.
   xdg.terminal-exec = {
     enable = true;
-    settings.default = [ "mate-terminal.desktop" ];
+    settings.default = [ "sona-terminal.desktop" ];
   };
   # LightDM starts the desktop. Each computer turns on automatic login for
   # its own user, so you go straight to the desktop. Its login screen is
@@ -1045,11 +1045,11 @@ in
       "text/x-makefile" "text/x-moc" "text/x-pascal" "text/x-tcl" "text/x-tex"
       "text/x-python" "text/x-log" "text/markdown" "text/csv" "application/json"
     ] (t: "sona-editor.desktop")
-    # Pictures open in the picture viewer, not the web browser.
+    # Pictures open in Sona Picture Viewer, not the web browser.
     // lib.genAttrs [
       "image/jpeg" "image/png" "image/gif" "image/webp" "image/bmp" "image/tiff"
       "image/svg+xml"
-    ] (t: "eom.desktop")
+    ] (t: "sona-pictures.desktop")
     # Music and video open in VLC, and stay with it if another program that
     # plays them is installed later.
     // lib.optionalAttrs (have "vlc") (lib.genAttrs [
@@ -1061,8 +1061,8 @@ in
       "video/3gpp"
     ] (t: "vlc.desktop"))
     // {
-    # PDFs open in Atril, the document viewer.
-    "application/pdf" = "atril.desktop";
+    # PDFs open in Sona Document Reader.
+    "application/pdf" = "sona-documents.desktop";
   }
     # Package files of any common Linux open in Sona Manager, which installs
     # them (sona-tools/package-files/sona-package.desktop). A .nix file with

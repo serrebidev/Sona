@@ -38,6 +38,7 @@ MARK = "# sona:"
 
 # What Sona's own keys do, in plain words, by what they run.
 NAMES = {
+    "sona-terminal": "Terminal",
     "mate-terminal": "Terminal",
     "terminator": "Terminal",
     "sona-reader linda": "Start or restart Linda (the others quit)",

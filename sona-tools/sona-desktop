@@ -1697,7 +1697,7 @@ class FileList(Gtk.Window):
         if self.printer and (kind == "application/pdf" or kind.startswith(("text/", "image/"))):
             out.append(("P_rint...", lambda: self.print_file(path)))
         if not slow and runs(path):
-            out.append(("Run in a termina_l", lambda: self.start("mate-terminal", "--", path)))
+            out.append(("Run in a termina_l", lambda: self.start("sona-terminal", "--", path)))
         return out
 
     def open_in(self, app, path):
@@ -2022,7 +2022,7 @@ class FileList(Gtk.Window):
             folder = Gio.File.new_for_uri(what[len(DRIVE):]).get_path() or folder
         elif row and is_folder(*row) is not False:       # (None: nobody knows yet)
             folder = what
-        self.start("mate-terminal", "--working-directory=" + folder)
+        self.start("sona-terminal", "--working-directory=" + folder)
 
     # ----- the trash -----
 

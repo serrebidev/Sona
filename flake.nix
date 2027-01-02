@@ -3503,6 +3503,60 @@
                 ${pkgs.xvfb}/bin/Xvfb ${pkgs.xdotool}/bin/xdotool $TMPDIR/t
               touch $out
             '';
+          # Sona Picture Viewer (sona-pictures), typed on a hidden display
+          # (checks/pictures-window-test.py).
+          #     nix build -L .#checks.x86_64-linux.pictures-window
+          pictures-window =
+            let python = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+            in pkgs.runCommand "sona-pictures-window-check" {
+              nativeBuildInputs = [ pkgs.dbus ];
+              GI_TYPELIB_PATH = lib.concatMapStringsSep ":" (x: "${x}/lib/girepository-1.0")
+                [ pkgs.gtk3 pkgs.pango.out pkgs.gdk-pixbuf pkgs.atk pkgs.harfbuzz pkgs.glib.out pkgs.gobject-introspection ];
+              XDG_DATA_DIRS = "${pkgs.shared-mime-info}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}";
+            } ''
+              mkdir -p $TMPDIR/t
+              export HOME=$TMPDIR/t/home
+              dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
+                ${python}/bin/python3 ${./checks/pictures-window-test.py} ${./.} \
+                ${pkgs.xvfb}/bin/Xvfb ${pkgs.xdotool}/bin/xdotool $TMPDIR/t
+              touch $out
+            '';
+          # Sona Document Reader (sona-documents), typed on a hidden display
+          # (checks/documents-window-test.py).
+          #     nix build -L .#checks.x86_64-linux.documents-window
+          documents-window =
+            let python = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+            in pkgs.runCommand "sona-documents-window-check" {
+              nativeBuildInputs = [ pkgs.dbus pkgs.poppler-utils ];
+              GI_TYPELIB_PATH = lib.concatMapStringsSep ":" (x: "${x}/lib/girepository-1.0")
+                [ pkgs.gtk3 pkgs.pango.out pkgs.gdk-pixbuf pkgs.atk pkgs.harfbuzz pkgs.glib.out pkgs.gobject-introspection ];
+              XDG_DATA_DIRS = "${pkgs.shared-mime-info}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}";
+            } ''
+              mkdir -p $TMPDIR/t
+              export HOME=$TMPDIR/t/home
+              dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
+                ${python}/bin/python3 ${./checks/documents-window-test.py} ${./.} \
+                ${pkgs.xvfb}/bin/Xvfb ${pkgs.xdotool}/bin/xdotool $TMPDIR/t
+              touch $out
+            '';
+          # Sona Terminal (sona-terminal), typed on a hidden display
+          # (checks/terminal-window-test.py).
+          #     nix build -L .#checks.x86_64-linux.terminal-window
+          terminal-window =
+            let python = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+            in pkgs.runCommand "sona-terminal-window-check" {
+              nativeBuildInputs = [ pkgs.dbus ];
+              GI_TYPELIB_PATH = lib.concatMapStringsSep ":" (x: "${x}/lib/girepository-1.0")
+                [ pkgs.gtk3 pkgs.vte pkgs.pango.out pkgs.gdk-pixbuf pkgs.atk pkgs.harfbuzz pkgs.glib.out pkgs.gobject-introspection ];
+              XDG_DATA_DIRS = "${pkgs.shared-mime-info}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}";
+            } ''
+              mkdir -p $TMPDIR/t
+              export HOME=$TMPDIR/t/home
+              dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
+                ${python}/bin/python3 ${./checks/terminal-window-test.py} ${./.} \
+                ${pkgs.xvfb}/bin/Xvfb ${pkgs.xdotool}/bin/xdotool $TMPDIR/t
+              touch $out
+            '';
           # Shift+F10 and the Applications key in the Main Menu (sona-menu),
           # typed on a hidden display with Sona's own keyboard map
           # (checks/menu-keys-test.py).

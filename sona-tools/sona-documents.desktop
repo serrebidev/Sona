@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sona Document Reader
+GenericName=Document Reader
+Comment=Read PDF documents as plain text with keyboard navigation and speech
+Exec=sona-documents %U
+Icon=application-pdf
+Terminal=false
+StartupWMClass=sona-documents
+Categories=Office;Viewer;GTK;
+MimeType=application/pdf;
+Keywords=pdf;document;reader;book;manual;text;

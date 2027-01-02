@@ -772,7 +772,7 @@ to_desktop()
 def ctrl_alt_t():
     m = mark()
     key("ctrl+alt+t")
-    wait_active("mate-terminal", by_class=True, timeout=60)
+    wait_active("sona-terminal", by_class=True, timeout=60)
     got = said(m, timeout=20)
     # Wait until the shell in the terminal is waiting for typing. zsh,
     # Sona's shell, takes a moment to start (its completion is set up
@@ -788,7 +788,7 @@ def ctrl_alt_t():
         # What still runs in the terminal, to see why Control+D did not
         # end the shell.
         inside = machine.execute(
-            "for t in $(pgrep -f mate-terminal); do ps -o pid,stat,args --ppid $t; done; "
+            "for t in $(pgrep -f sona-terminal); do ps -o pid,stat,args --ppid $t; done; "
             "for s in $(pgrep -u sona -x zsh); do ps -o pid,stat,args --ppid $s; "
             "cat /proc/$s/wchan; echo; done")[1]
         raise AssertionError(f"{e}; in the terminal: {inside!r}") from None
@@ -798,7 +798,7 @@ def ctrl_alt_t():
 # Under bash the terminal's title had "@" (sona@machine); under zsh it is
 # the shell's path. A terminal left open took the keyboard from every
 # check after it.
-check("Control+Alt+T opens a terminal", ctrl_alt_t, tidy=["@", "zsh$"])
+check("Control+Alt+T opens a terminal", ctrl_alt_t, tidy=["Sona Terminal", "@", "zsh$"])
 
 
 def menu_key(keys, label):
@@ -1154,7 +1154,7 @@ def shortcuts_change():
     machine.wait_until_succeeds(
         "pgrep -u sona -af sxhkd | grep -q /run/user/1000/sona-keys", timeout=30)
     merged = run("cat $XDG_RUNTIME_DIR/sona-keys")
-    assert "super + t\n    mate-terminal" in merged and "ctrl + alt + t" not in merged, merged
+    assert "super + t\n    sona-terminal" in merged and "ctrl + alt + t" not in merged, merged
     # A key that is taken: Control+Alt+K is the clock's.
     m = mark()
     key("Return")
@@ -1179,7 +1179,7 @@ def shortcuts_change():
     to_desktop()
     m = mark()
     key("super+t")
-    wait_active("mate-terminal", by_class=True, timeout=60)
+    wait_active("sona-terminal", by_class=True, timeout=60)
     time.sleep(3)
     key("alt+F4")
     time.sleep(2)
@@ -1187,7 +1187,7 @@ def shortcuts_change():
 
 
 check("Keyboard Shortcuts: a new key is pressed and works at once; a taken key is refused",
-      shortcuts_change, tidy=["Sona Manager", "@", "zsh$"])
+      shortcuts_change, tidy=["Sona Manager", "Sona Terminal", "@", "zsh$"])
 
 
 def shortcuts_add_and_back():
@@ -1428,10 +1428,10 @@ def keys_in_menu():
     time.sleep(2)
     key("ctrl+alt+t")
     time.sleep(6)
-    opened = ok("xdotool search --class mate-terminal")
+    opened = ok("xdotool search --class sona-terminal")
     key("Escape")
     time.sleep(1)
-    close_all(["@"])
+    close_all(["Sona Terminal", "@"])
     return ("Control+Alt+T opened a terminal with a menu open" if opened else
             "Control+Alt+T does nothing while a menu is open (a menu holds the whole "
             "keyboard; informational)")

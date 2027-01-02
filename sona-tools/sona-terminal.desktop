@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sona Terminal
+GenericName=Terminal
+Comment=Use the command line with keyboard and screen reader access
+Exec=sona-terminal
+Icon=utilities-terminal
+Terminal=false
+StartupWMClass=sona-terminal
+Categories=System;TerminalEmulator;GTK;
+Keywords=terminal;shell;prompt;command;commandline;console;

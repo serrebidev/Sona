@@ -252,10 +252,10 @@ for name in ("a.txt", "b.txt", "c.txt"):
 open(os.path.join(HOME, "zebra.txt"), "w").close()
 REPORT = os.path.join(WORK, "report")
 OPENED = os.path.join(WORK, "opened")
-for name in ("spd-say", "mate-terminal", "sona", "reader"):
+for name in ("spd-say", "sona-terminal", "sona", "reader"):
     with open(os.path.join(BIN, name), "w") as f:
         f.write(f"#!{sys.executable}\n")
-        if name in ("mate-terminal", "reader", "spd-say"):
+        if name in ("sona-terminal", "reader", "spd-say"):
             f.write(f"import sys\nopen({OPENED!r}, 'a').write(' '.join([{name!r}, *sys.argv[1:]]) + chr(10))\n")
     os.chmod(os.path.join(BIN, name), 0o755)
 for name, text in ((".local/share/applications/reader.desktop",
@@ -1535,7 +1535,7 @@ try:
     wait(lambda: len(windows()) == 1)
     front("^Desktop - Files$")
     key("Menu", "i")
-    check(wait(lambda: opened()[-1:] == [f"mate-terminal --working-directory={desk}/Later"]), "and so is a terminal there", opened()[-1:])
+    check(wait(lambda: opened()[-1:] == [f"sona-terminal --working-directory={desk}/Later"]), "and so is a terminal there", opened()[-1:])
     front("^Desktop - Files$")
     slow(1)
     key("Return")
@@ -1587,7 +1587,7 @@ try:
           "its first line has the keyboard, also for the screen reader, and Down goes to the next",
           (on(), notes("focused")[-3:]))
     key("Menu", "i")
-    check(wait(lambda: opened()[-1:] == [f"mate-terminal --working-directory={account}/Music"]), "Terminal here is in that folder",
+    check(wait(lambda: opened()[-1:] == [f"sona-terminal --working-directory={account}/Music"]), "Terminal here is in that folder",
           opened()[-2:])
     key("ctrl+w")
     files(os.path.join(account, "Zoo"))

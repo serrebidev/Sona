@@ -481,9 +481,9 @@ with subtest("The Sona desktop's own parts are up"):
     owner = machine.succeed(person(
         "busctl --user status org.freedesktop.Notifications | grep '^CommandLine='"))
     assert "sona-notify" in owner, owner
-    # A key: Control+Alt+T opens a terminal (MATE Terminal).
+    # A key: Control+Alt+T opens a terminal (Sona Terminal).
     machine.succeed(person("xdotool key ctrl+alt+t"))
-    machine.wait_until_succeeds(person("xdotool search --class mate-terminal"), timeout=60)
+    machine.wait_until_succeeds(person("xdotool search --class sona-terminal"), timeout=60)
     # The window that asks about shutting down opens, and Escape closes it.
     machine.succeed(person("xdotool key ctrl+alt+Delete"))
     machine.wait_for_window("Leave Sona", timeout=60)

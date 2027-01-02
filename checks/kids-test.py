@@ -120,8 +120,8 @@ with subtest("There is no way out to a terminal, browser or the menu"):
                  "XF86Mail", "XF86WWW", "XF86Search", "Print", "super+e"):
         machine.succeed(kid(f"xdotool key {keys}"))
     machine.sleep(3)
-    machine.fail(kid("xdotool search --class 'terminator|mate-terminal|caja|pluma|mate-screenshot|firefox'"))
-    machine.fail("pgrep -u kid -f 'mate-terminal|caja|mate-screenshot|mate-panel'")
+    machine.fail(kid("xdotool search --class 'terminator|sona-terminal|mate-terminal|caja|pluma|mate-screenshot|firefox'"))
+    machine.fail("pgrep -u kid -f 'sona-terminal|mate-terminal|caja|mate-screenshot|mate-panel'")
     machine.fail("pgrep -u kid -f 'sona-menu'")
     machine.fail("pgrep -u kid -f 'bin/[.]?sona-desktop'")
     # The leave window of the normal desktop never opens here either.

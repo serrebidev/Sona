@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sona Picture Viewer
+GenericName=Picture Viewer
+Comment=View pictures with keyboard controls, spoken details, and text reading
+Exec=sona-pictures %U
+Icon=image-x-generic
+Terminal=false
+StartupWMClass=sona-pictures
+Categories=Graphics;Viewer;GTK;
+MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/tiff;image/svg+xml;
+Keywords=picture;photo;image;viewer;ocr;text;

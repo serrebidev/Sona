@@ -1844,7 +1844,10 @@ class AcpBackend(Backend):
         folder = self.ui.folder
         script = (shlex.join(command) + '; echo; echo "Press Enter to close this window."; '
                   "read -r _")
-        if shutil.which("terminator"):
+        if shutil.which("sona-terminal"):
+            argv = ["sona-terminal", "--disable-factory", "-t", title,
+                    "--working-directory", folder, "-e", "sh -c " + shlex.quote(script)]
+        elif shutil.which("terminator"):
             argv = ["terminator", "--title", title, "-x", "sh", "-c", script]
         elif shutil.which("mate-terminal"):
             argv = ["mate-terminal", "--disable-factory", "-t", title,

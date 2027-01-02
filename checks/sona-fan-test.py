@@ -242,7 +242,7 @@ def help_text():
 
 
 def elsewhere():
-    background("mate-terminal --title Elsewhere || xterm -T Elsewhere")
+    background("sona-terminal --title Elsewhere || mate-terminal --title Elsewhere || xterm -T Elsewhere")
     machine.wait_for_window("Elsewhere", timeout=60)
     time.sleep(3)
     since = mark()
@@ -268,7 +268,7 @@ def water_without_a_window():
     """Sona Fan was never opened: the program that starts with the desktop says it."""
     running = machine.succeed("pgrep -u sona -af -- '--watch-water'").strip()
     assert len(running.splitlines()) == 1, running
-    background("mate-terminal --title Elsewhere || xterm -T Elsewhere")
+    background("sona-terminal --title Elsewhere || mate-terminal --title Elsewhere || xterm -T Elsewhere")
     machine.wait_for_window("Elsewhere", timeout=60)
     time.sleep(3)
     since = mark()
